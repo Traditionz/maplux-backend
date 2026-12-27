@@ -37,3 +37,19 @@ def test_generate_id_is_unique():
     second = generate_id()
     assert isinstance(first, int)
     assert first != second
+
+
+def test_unknown_route_uses_errors_envelope(client):
+    response = client.get("/auth/does-not-exist")
+    assert response.status_code == 404
+    body = response.json()
+    assert "errors" in body
+    assert body["errors"]
+
+
+def test_openapi_documents_error_shape_and_tags():
+    schema = app.openapi()
+    assert schema["info"]["title"]
+    tag_names = {tag["name"] for tag in schema["tags"]}
+    assert {"health", "auth", "users"} <= tag_names
+    assert "errors" in schema["info"]["description"]

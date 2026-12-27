@@ -1,13 +1,24 @@
 from fastapi import APIRouter
+from pydantic import BaseModel, Field
 
 from routers import auth_router, user_router
 
 router = APIRouter()
 
 
-@router.get("/health", tags=["health"])
-async def health() -> dict[str, str]:
-    return {"status": "ok"}
+class HealthResponse(BaseModel):
+    status: str = Field(examples=["ok"])
+
+
+@router.get(
+    "/health",
+    tags=["health"],
+    response_model=HealthResponse,
+    summary="Liveness",
+)
+async def health() -> HealthResponse:
+    """Return a liveness signal. This does not check the database."""
+    return HealthResponse(status="ok")
 
 
 def include_api_routes() -> None:

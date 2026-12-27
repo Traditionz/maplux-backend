@@ -1,4 +1,5 @@
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from .models import UserImage
@@ -36,4 +37,11 @@ def upsert_user_image(db: Session, user_id: int, user_image: UserImageCreateSche
     existing = update_user_image(db, user_id, user_image)
     if existing is not None:
         return existing
-    return create_user_image(db, user_id, user_image)
+    try:
+        return create_user_image(db, user_id, user_image)
+    except IntegrityError:
+        db.rollback()
+        updated = update_user_image(db, user_id, user_image)
+        if updated is None:
+            raise
+        return updated

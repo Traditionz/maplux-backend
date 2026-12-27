@@ -6,7 +6,7 @@ from fastapi import Depends, HTTPException
 from itsdangerous import BadSignature, BadTimeSignature, SignatureExpired, URLSafeTimedSerializer
 from jwt import InvalidTokenError
 from pwdlib import PasswordHash
-from pwdlib.exceptions import UnknownHashError
+from pwdlib.exceptions import PwdlibError
 from pwdlib.hashers.bcrypt import BcryptHasher
 from sqlalchemy.orm import Session
 from starlette.responses import Response
@@ -18,7 +18,7 @@ from domain import user, user_suspension
 from domain.auth_token.schemas import TokenDataSchema, TokenSchema
 from domain.confirmation_token.models import ConfirmationToken
 from domain.user.models import User
-from exception.UserExceptions import InvalidConfirmationTokenException
+from exception import InvalidConfirmationTokenException
 from security.cookie import ACCESS_COOKIE, REFRESH_COOKIE, BearerOrCookieAuth
 
 oauth2_scheme = BearerOrCookieAuth()
@@ -40,7 +40,7 @@ def hash_password(plain_password: str) -> str:
 def verify_password(plain_password: str, password_hash: str) -> bool:
     try:
         return password_hasher.verify(plain_password, password_hash)
-    except (TypeError, ValueError, UnknownHashError):
+    except (TypeError, ValueError, PwdlibError):
         return False
 
 
@@ -71,6 +71,7 @@ def authenticate_user(db: Session, email: str, password: str) -> User | None:
     password_ok = verify_password(password, password_hash)
     if db_user is None or not password_ok:
         return None
+    check_banned_user(current_user=db_user, db=db)
     return db_user
 
 

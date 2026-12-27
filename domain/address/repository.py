@@ -1,4 +1,5 @@
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from .models import Address
@@ -44,4 +45,11 @@ def upsert_address(db: Session, user_id: int, address: AddressCreateSchema) -> A
     existing = update_address(db, user_id, address)
     if existing is not None:
         return existing
-    return create_address(db, user_id, address)
+    try:
+        return create_address(db, user_id, address)
+    except IntegrityError:
+        db.rollback()
+        updated = update_address(db, user_id, address)
+        if updated is None:
+            raise
+        return updated

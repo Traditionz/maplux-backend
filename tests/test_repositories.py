@@ -1,6 +1,9 @@
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
+import pytest
+from sqlalchemy.exc import IntegrityError
+
 from domain.address import repository as address_repository
 from domain.address.schemas import AddressCreateSchema
 from domain.confirmation_token import repository as token_repository
@@ -58,6 +61,41 @@ def test_address_repository_helpers(db):
     assert created.city == "Austin"
 
 
+def test_upsert_address_integrity_retry(db, monkeypatch):
+    user = make_user(db, email="addr-race@example.com")
+    payload = AddressCreateSchema(
+        street_address="1 Road",
+        city="Austin",
+        state_province="TX",
+        postal_zip="78701",
+        country="US",
+    )
+    existing = SimpleNamespace(city="Austin")
+    updates = {"n": 0}
+
+    def fake_update(*args, **kwargs):
+        updates["n"] += 1
+        if updates["n"] == 1:
+            return None
+        return existing
+
+    def fake_create(*args, **kwargs):
+        raise IntegrityError("insert", {}, Exception("pk"))
+
+    monkeypatch.setattr(address_repository, "update_address", fake_update)
+    monkeypatch.setattr(address_repository, "create_address", fake_create)
+    assert address_repository.upsert_address(db, user.user_id, payload) is existing
+
+    updates["n"] = 0
+
+    def always_missing(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(address_repository, "update_address", always_missing)
+    with pytest.raises(IntegrityError):
+        address_repository.upsert_address(db, user.user_id, payload)
+
+
 def test_image_repository_helpers(db):
     user = make_user(db, email="img-repo@example.com")
     payload = UserImageCreateSchema(image_ext="png")
@@ -77,6 +115,30 @@ def test_image_repository_helpers(db):
         db, other.user_id, UserImageCreateSchema(image_ext="gif")
     )
     assert created.image_ext == "gif"
+
+
+def test_upsert_image_integrity_retry(db, monkeypatch):
+    user = make_user(db, email="img-race@example.com")
+    payload = UserImageCreateSchema(image_ext="png")
+    existing = SimpleNamespace(image_ext="png")
+    updates = {"n": 0}
+
+    def fake_update(*args, **kwargs):
+        updates["n"] += 1
+        if updates["n"] == 1:
+            return None
+        return existing
+
+    def fake_create(*args, **kwargs):
+        raise IntegrityError("insert", {}, Exception("pk"))
+
+    monkeypatch.setattr(image_repository, "update_user_image", fake_update)
+    monkeypatch.setattr(image_repository, "create_user_image", fake_create)
+    assert image_repository.upsert_user_image(db, user.user_id, payload) is existing
+
+    monkeypatch.setattr(image_repository, "update_user_image", lambda *args, **kwargs: None)
+    with pytest.raises(IntegrityError):
+        image_repository.upsert_user_image(db, user.user_id, payload)
 
 
 def test_confirmation_token_repository_helpers(db):

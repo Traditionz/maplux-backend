@@ -1,12 +1,15 @@
+import logging
 from pathlib import Path
 
 from fastapi_mail import ConnectionConfig, FastMail, MessageSchema, MessageType
 from jinja2 import Environment, FileSystemLoader, select_autoescape
-from pydantic import BaseModel, EmailStr, NameEmail
+from pydantic import EmailStr, NameEmail
 
 from config import settings
 from domain.user.models import User
-from exception.UserExceptions import SendEmailException
+from exception import SendEmailException
+
+logger = logging.getLogger(__name__)
 
 TEMPLATES_DIR = Path(__file__).resolve().parent.parent / "templates"
 
@@ -14,10 +17,6 @@ env = Environment(
     loader=FileSystemLoader(str(TEMPLATES_DIR)),
     autoescape=select_autoescape(["html", "xml"]),
 )
-
-
-class EmailSchema(BaseModel):
-    email: list[NameEmail]
 
 
 def name_email_for_user(user: User) -> NameEmail:
@@ -44,7 +43,7 @@ def get_mail_config() -> ConnectionConfig:
 
 class Email:
     def __init__(self, user: User, url: str, email: list[NameEmail] | None = None):
-        self.name = user.first_name
+        self.name = user.first_name or "there"
         self.sender: EmailStr = settings.email_from
         self.email = email if email is not None else [name_email_for_user(user)]
         self.url = url
@@ -71,6 +70,7 @@ class Email:
             email_subject = f"Activate your {settings.app_name} account"
             await self.send_email(email_subject, "email_activation")
         except Exception as exc:
+            logger.exception("Error sending activation email.")
             raise SendEmailException("Error sending activation email.") from exc
 
     async def send_password_reset_email(self) -> None:
@@ -78,4 +78,5 @@ class Email:
             email_subject = f"Password Reset - {settings.app_name}"
             await self.send_email(email_subject, "reset_password")
         except Exception as exc:
+            logger.exception("Error sending password reset email.")
             raise SendEmailException("Error sending password reset email.") from exc
