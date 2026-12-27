@@ -1,4 +1,8 @@
-Use Python 3.14.2.
+# Maplux backend
+
+FastAPI service for Maplux account registration, session tokens, and user profiles.
+
+Requires **Python 3.12 or newer**.
 
 ## Setup
 
@@ -6,18 +10,31 @@ Create a virtual environment, install dependencies, and copy the example environ
 
 ```bash
 python -m venv .venv
-.venv/Scripts/activate
-pip install -r requirements.txt
-copy .env.example .env
 ```
 
-On macOS/Linux, activate with `source .venv/bin/activate` and copy with `cp .env.example .env`.
+Activate it:
 
-Replace the placeholder secrets in `.env` before sending mail or exposing the API. `ACTIVATE_SECRET_KEY` and `JWT_SECRET_KEY` must be long, random values.
+- macOS / Linux: `source .venv/bin/activate`
+- Windows: `.venv\Scripts\activate`
 
-### `uvicorn main:app --reload`
+Then:
 
-Runs the backend in development mode. Open [http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs) for the OpenAPI UI. API routes are prefixed with `API_PREFIX` (default `/auth`).
+```bash
+pip install -r requirements.txt
+cp .env.example .env
+```
+
+On Windows, copy with `copy .env.example .env`.
+
+Replace `ACTIVATE_SECRET_KEY` and `JWT_SECRET_KEY` with long, random values (at least 32 characters) before sending mail or exposing the API. `SameSite=None` cookies also require `COOKIE_SECURE=true`.
+
+```bash
+uvicorn main:app --reload
+```
+
+Open [http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs) for the OpenAPI UI. API routes are prefixed with `API_PREFIX` (default `/auth` in `.env.example`).
+
+HTTP errors use `{"errors": ["…"]}`. Request validation errors keep FastAPI's `{"detail": […]}` envelope.
 
 ## Auth and user APIs
 
@@ -42,10 +59,14 @@ Runs the backend in development mode. Open [http://127.0.0.1:8000/docs](http://1
 
 Access tokens last `JWT_EXPIRE_MINUTES` (default 15). Refresh tokens last `JWT_REFRESH_EXPIRE_DAYS` (default 14). Send `Authorization: Bearer <accessToken>` or rely on the `access_token` cookie.
 
-## Tests
+JSON request and response bodies use camelCase (`accessToken`, `firstName`, `durationDays`).
+
+## Tests and lint
 
 ```bash
 pytest --cov --cov-report=term-missing
+ruff check .
+ruff format --check .
 ```
 
 ## Bruno

@@ -1,4 +1,4 @@
-from snowflake import SnowflakeGenerator
+from snowflake_id import SnowflakeGenerator
 
 _id_generator = SnowflakeGenerator(42)
 

@@ -7,7 +7,7 @@ def test_update_current_user(client, db):
     user = make_user(db, email="patch@example.com")
     response = client.patch(
         "/auth/users/me",
-        json={"firstName": "Janet"},
+        json={"firstName": "  Janet  "},
         headers=auth_header(user.user_id),
     )
     assert response.status_code == 200
@@ -105,14 +105,23 @@ def test_suspend_requires_admin_and_blocks_user(client, db):
     assert suspended.status_code == 200
     assert client.get("/auth/users/me", headers=auth_header(target.user_id)).status_code == 403
     indefinite = make_user(db, email="forever@example.com")
-    assert (
-        client.post(
-            f"/auth/users/{indefinite.user_id}/suspensions",
-            json={"durationDays": 36525},
-            headers=auth_header(admin.user_id),
-        ).status_code
-        == 200
+    forever = client.post(
+        f"/auth/users/{indefinite.user_id}/suspensions",
+        json={"durationDays": 36525},
+        headers=auth_header(admin.user_id),
     )
+    assert forever.status_code == 200
+    assert forever.json()["message"] == "User has been suspended indefinitely."
+
+
+def test_update_current_user_rejects_null_fields(client, db):
+    user = make_user(db, email="patch-null@example.com")
+    response = client.patch(
+        "/auth/users/me",
+        json={"firstName": None},
+        headers=auth_header(user.user_id),
+    )
+    assert response.status_code == 422
 
 
 def test_expired_suspension_allows_access(client, db):

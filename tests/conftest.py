@@ -1,6 +1,27 @@
 import os
 
 os.environ["TESTING"] = "true"
+os.environ["API_PREFIX"] = "/auth"
+
+_TEST_ENV = {
+    "APP_NAME": "Maplux",
+    "CLIENT_ORIGIN": "http://localhost:8000",
+    "DATABASE_URL": "sqlite://",
+    "ACTIVATE_SECRET_KEY": "test-activate-secret-key-32chars!",
+    "JWT_SECRET_KEY": "test-jwt-secret-key-32-characters!",
+    "JWT_ALGORITHM": "HS256",
+    "COOKIE_SECURE": "false",
+    "COOKIE_SAMESITE": "lax",
+    "EMAIL_USERNAME": "user",
+    "EMAIL_PASSWORD": "pass",
+    "EMAIL_FROM": "maplux.test@example.com",
+    "EMAIL_PORT": "587",
+    "EMAIL_SERVER": "localhost",
+    "EMAIL_STARTTLS": "true",
+    "EMAIL_SSL_TLS": "false",
+}
+for _key, _value in _TEST_ENV.items():
+    os.environ.setdefault(_key, _value)
 
 from collections.abc import Generator
 from datetime import date

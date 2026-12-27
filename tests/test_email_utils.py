@@ -3,8 +3,8 @@ from types import SimpleNamespace
 import pytest
 from pydantic import NameEmail
 
-from exception.UserExceptions import SendEmailException
-from utils.email_utils import Email, EmailSchema, get_mail_config, name_email_for_user
+from exception import SendEmailException
+from utils.email_utils import Email, get_mail_config, name_email_for_user
 
 
 def test_name_email_for_user_uses_full_name():
@@ -22,9 +22,10 @@ def test_name_email_for_user_infers_local_part():
     assert named.email == "only@example.com"
 
 
-def test_email_schema_accepts_name_email():
-    schema = EmailSchema(email=[NameEmail("Ada Lovelace", "ada@example.com")])
-    assert schema.email[0].name == "Ada Lovelace"
+def test_email_fallback_greeting_when_first_name_missing():
+    user = SimpleNamespace(first_name="", last_name="Doe", email="john@example.com")
+    email = Email(user, "http://example.com/activate")
+    assert email.name == "there"
 
 
 def test_get_mail_config_uses_starttls():
@@ -74,5 +75,3 @@ async def test_send_email_failures(monkeypatch):
         await email.send_activation_email()
     with pytest.raises(SendEmailException, match="password reset"):
         await email.send_password_reset_email()
-
-

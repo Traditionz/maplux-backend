@@ -9,8 +9,9 @@ from sqlalchemy.exc import IntegrityError
 from config import settings
 from domain.confirmation_token.models import ConfirmationToken
 from domain.user.models import User
+from domain.user_suspension.repository import create_user_suspension_short
 from enums.confirmation_token_type import ConfirmationTokenType
-from exception.UserExceptions import InvalidConfirmationTokenException, SendEmailException
+from exception import InvalidConfirmationTokenException, SendEmailException
 from security.authentication import (
     TokenType,
     authenticate_user,
@@ -234,6 +235,16 @@ def test_password_reset_flow(client, db, monkeypatch):
     assert client.post("/auth/password/forgot", json={"email": user.email}).status_code == 200
 
 
+def test_password_reset_rejects_overlong_utf8(client):
+    assert (
+        client.post(
+            "/auth/password/reset",
+            json={"token": "x", "password": "é" * 40},
+        ).status_code
+        == 422
+    )
+
+
 def test_password_reset_errors(client, db, monkeypatch):
     missing = client.post(
         "/auth/password/reset",
@@ -282,7 +293,10 @@ def test_password_reset_missing_user_and_update_failure(client, db, monkeypatch)
 
 
 def test_me_auth_rules(client, db):
-    assert client.get("/auth/users/me").status_code == 401
+    unauthenticated = client.get("/auth/users/me")
+    assert unauthenticated.status_code == 401
+    assert unauthenticated.headers.get("www-authenticate") == "Bearer"
+    assert unauthenticated.json() == {"errors": ["Not authenticated"]}
     user = make_user(db, email="header@example.com")
     me = client.get("/auth/users/me", headers=auth_header(user.user_id))
     assert me.status_code == 200
@@ -296,14 +310,10 @@ def test_jwt_failures(client, db):
     invalid = client.get("/auth/users/me", headers={"Authorization": "Bearer not-a-jwt"})
     assert invalid.status_code == 401
     expired = create_access_token(user_id=user.user_id, expires=timedelta(seconds=-30))
-    expired_response = client.get(
-        "/auth/users/me", headers={"Authorization": f"Bearer {expired}"}
-    )
+    expired_response = client.get("/auth/users/me", headers={"Authorization": f"Bearer {expired}"})
     assert expired_response.status_code == 401
     refresh = create_refresh_token(user_id=user.user_id)
-    refresh_as_access = client.get(
-        "/auth/users/me", headers={"Authorization": f"Bearer {refresh}"}
-    )
+    refresh_as_access = client.get("/auth/users/me", headers={"Authorization": f"Bearer {refresh}"})
     assert refresh_as_access.status_code == 401
     missing_sub = encode_token({"typ": TokenType.ACCESS.value}, timedelta(minutes=5))
     assert (
@@ -360,6 +370,42 @@ def test_authenticate_user_null_hash(db, monkeypatch):
         lambda *args, **kwargs: SimpleNamespace(password_hash=None),
     )
     assert authenticate_user(db, "null-hash@example.com", "Password123") is None
+
+
+def test_register_and_login_are_case_insensitive(client, db):
+    payload = {**VALID_USER_PAYLOAD, "email": "Case.User@Example.COM"}
+    assert client.post("/auth/register", json=payload).status_code == 201
+    duplicate = {**payload, "email": "case.user@example.com"}
+    assert client.post("/auth/register", json=duplicate).status_code == 409
+    user = make_user(db, email="Login.Case@Example.com", password="Password123")
+    assert user.email == "login.case@example.com"
+    response = client.post(
+        "/auth/login",
+        json={"email": "LOGIN.CASE@example.com", "password": "Password123"},
+    )
+    assert response.status_code == 200
+
+
+def test_refresh_from_cookie_without_body(client, db):
+    user = make_user(db, email="refresh-nobody@example.com")
+    refresh = create_refresh_token(user_id=user.user_id)
+    client.cookies.set("refresh_token", refresh)
+    response = client.post("/auth/refresh")
+    assert response.status_code == 200
+
+
+def test_suspended_user_cannot_login_or_refresh(client, db):
+    user = make_user(db, email="banned-login@example.com", password="Password123")
+    create_user_suspension_short(db, user.user_id)
+    login = client.post(
+        "/auth/login",
+        json={"email": user.email, "password": "Password123"},
+    )
+    assert login.status_code == 403
+    assert login.json() == {"errors": ["User is suspended."]}
+    refresh = create_refresh_token(user_id=user.user_id)
+    refreshed = client.post("/auth/refresh", json={"refreshToken": refresh})
+    assert refreshed.status_code == 403
 
 
 def test_confirm_activation_token_roundtrip():

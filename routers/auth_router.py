@@ -1,7 +1,8 @@
+import logging
 import secrets
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response, status
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.exc import IntegrityError
 
@@ -19,11 +20,13 @@ from domain.user.schemas import (
     UserCreateSchema,
 )
 from enums.confirmation_token_type import ConfirmationTokenType
-from exception.UserExceptions import InvalidConfirmationTokenException, SendEmailException
+from exception import InvalidConfirmationTokenException, SendEmailException
 from routers.deps import CurrentUserAllowUnactivated, DbSession
+from routers.handlers.http_error import ErrorResponse
 from security.authentication import (
     TokenType,
     authenticate_user,
+    check_banned_user,
     clear_auth_cookies,
     confirm_activation_token,
     decode_token,
@@ -38,9 +41,22 @@ from utils.ids import generate_id
 from utils.urls import build_api_url, build_client_url
 
 router = APIRouter(tags=["auth"])
+logger = logging.getLogger(__name__)
 
 ACTIVATION_TOKEN_MAX_AGE = 1200
 PASSWORD_RESET_TOKEN_MAX_AGE = 900
+
+_UNAUTHORIZED = {
+    401: {
+        "model": ErrorResponse,
+        "description": "Missing or invalid credentials.",
+    }
+}
+_ERROR_RESPONSE = {
+    400: {"model": ErrorResponse},
+    409: {"model": ErrorResponse},
+    503: {"model": ErrorResponse},
+}
 
 
 def _store_confirmation_token(
@@ -75,8 +91,15 @@ def _issue_auth_response(response: Response, db_user: User) -> TokenSchema:
     return tokens
 
 
-@router.post("/register", status_code=status.HTTP_201_CREATED, response_model=StatusMessageSchema)
+@router.post(
+    "/register",
+    status_code=status.HTTP_201_CREATED,
+    response_model=StatusMessageSchema,
+    responses=_ERROR_RESPONSE,
+    summary="Register",
+)
 async def register(new_user: UserCreateSchema, db: DbSession):
+    """Create an account and send a verification email."""
     db_user = user.repository.get_user_by_email(db=db, email=new_user.email)
     if db_user:
         raise HTTPException(
@@ -113,6 +136,7 @@ async def register(new_user: UserCreateSchema, db: DbSession):
         url = build_api_url(f"/verify-email/{token}")
         await Email(db_user, url).send_activation_email()
     except SendEmailException as exc:
+        logger.exception("Account created but activation email could not be sent.")
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=(
@@ -123,8 +147,14 @@ async def register(new_user: UserCreateSchema, db: DbSession):
     return StatusMessageSchema(status="success", message="Activation email sent.")
 
 
-@router.post("/login", response_model=TokenSchema)
+@router.post(
+    "/login",
+    response_model=TokenSchema,
+    responses=_UNAUTHORIZED,
+    summary="Log in",
+)
 async def login(payload: LoginSchema, response: Response, db: DbSession):
+    """Authenticate with JSON credentials. Sets HttpOnly access and refresh cookies."""
     db_user = authenticate_user(db=db, email=payload.email, password=payload.password)
     if not db_user:
         raise HTTPException(
@@ -135,12 +165,18 @@ async def login(payload: LoginSchema, response: Response, db: DbSession):
     return _issue_auth_response(response, db_user)
 
 
-@router.post("/token", response_model=TokenSchema)
+@router.post(
+    "/token",
+    response_model=TokenSchema,
+    responses=_UNAUTHORIZED,
+    summary="OAuth2 password login",
+)
 async def login_with_form(
     response: Response,
     db: DbSession,
     form_data: Annotated[OAuth2PasswordRequestForm, Depends()],
 ):
+    """OAuth2 password-form login used by the OpenAPI Authorize dialog."""
     db_user = authenticate_user(db=db, email=form_data.username, password=form_data.password)
     if not db_user:
         raise HTTPException(
@@ -151,13 +187,19 @@ async def login_with_form(
     return _issue_auth_response(response, db_user)
 
 
-@router.post("/refresh", response_model=TokenSchema)
+@router.post(
+    "/refresh",
+    response_model=TokenSchema,
+    responses=_UNAUTHORIZED,
+    summary="Refresh tokens",
+)
 async def refresh_tokens(
     request: Request,
     response: Response,
     db: DbSession,
-    payload: RefreshSchema | None = None,
+    payload: Annotated[RefreshSchema | None, Body()] = None,
 ):
+    """Rotate tokens from a refresh JWT in the JSON body or the refresh_token cookie."""
     refresh_token = (payload.refresh_token if payload is not None else None) or request.cookies.get(
         REFRESH_COOKIE
     )
@@ -175,17 +217,30 @@ async def refresh_tokens(
             detail="Could not validate credentials.",
             headers={"WWW-Authenticate": "Bearer"},
         )
+    check_banned_user(current_user=db_user, db=db)
     return _issue_auth_response(response, db_user)
 
 
-@router.post("/logout", response_model=StatusMessageSchema)
+@router.post("/logout", response_model=StatusMessageSchema, summary="Log out")
 async def logout(response: Response):
+    """Clear authentication cookies."""
     clear_auth_cookies(response)
     return StatusMessageSchema(status="success", message="Logged out.")
 
 
-@router.post("/verify-email/resend", response_model=StatusMessageSchema)
+@router.post(
+    "/verify-email/resend",
+    response_model=StatusMessageSchema,
+    responses={
+        **_UNAUTHORIZED,
+        403: {"model": ErrorResponse},
+        409: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+    summary="Resend verification email",
+)
 async def resend_verification_email(current_user: CurrentUserAllowUnactivated, db: DbSession):
+    """Send a new activation email. Requires a valid access token."""
     if current_user.activated:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -201,6 +256,7 @@ async def resend_verification_email(current_user: CurrentUserAllowUnactivated, d
         url = build_api_url(f"/verify-email/{token}")
         await Email(current_user, url).send_activation_email()
     except SendEmailException as exc:
+        logger.exception("Failed to resend activation email.")
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Error sending activation email.",
@@ -208,8 +264,14 @@ async def resend_verification_email(current_user: CurrentUserAllowUnactivated, d
     return StatusMessageSchema(status="success", message="Activation email sent.")
 
 
-@router.get("/verify-email/{token}", response_model=StatusMessageSchema)
+@router.get(
+    "/verify-email/{token}",
+    response_model=StatusMessageSchema,
+    responses={400: {"model": ErrorResponse}, 500: {"model": ErrorResponse}},
+    summary="Verify email",
+)
 async def verify_email(token: str, db: DbSession):
+    """Confirm an account from the activation link."""
     db_token = confirmation_token.repository.get_confirmation_token(
         db=db,
         token=token,
@@ -259,8 +321,13 @@ async def verify_email(token: str, db: DbSession):
     return StatusMessageSchema(status="success", message="Account activated.")
 
 
-@router.post("/password/forgot", response_model=StatusMessageSchema)
+@router.post(
+    "/password/forgot",
+    response_model=StatusMessageSchema,
+    summary="Forgot password",
+)
 async def forgot_password(payload: ForgotPasswordSchema, db: DbSession):
+    """Start a password reset. The response is the same whether or not the email exists."""
     db_user = user.repository.get_user_by_email(db=db, email=payload.email)
     if db_user is not None:
         try:
@@ -273,15 +340,21 @@ async def forgot_password(payload: ForgotPasswordSchema, db: DbSession):
             url = build_client_url(f"/password/reset/{token}")
             await Email(db_user, url).send_password_reset_email()
         except SendEmailException:
-            pass
+            logger.exception("Failed to send password reset email.")
     return StatusMessageSchema(
         status="success",
         message="If that email is registered, a password reset email has been sent.",
     )
 
 
-@router.post("/password/reset", response_model=StatusMessageSchema)
+@router.post(
+    "/password/reset",
+    response_model=StatusMessageSchema,
+    responses={400: {"model": ErrorResponse}, 500: {"model": ErrorResponse}},
+    summary="Reset password",
+)
 async def reset_password(payload: PasswordResetSchema, db: DbSession):
+    """Finish a password reset with the emailed token and a new password."""
     db_token = confirmation_token.repository.get_confirmation_token(
         db=db,
         token=payload.token,

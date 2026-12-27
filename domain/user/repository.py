@@ -1,4 +1,4 @@
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from .models import User
@@ -28,7 +28,8 @@ def get_user(db: Session, user_id: int) -> User | None:
 
 
 def get_user_by_email(db: Session, email: str) -> User | None:
-    return db.execute(select(User).where(User.email == email)).scalar_one_or_none()
+    normalized = email.strip().lower()
+    return db.execute(select(User).where(func.lower(User.email) == normalized)).scalar_one_or_none()
 
 
 def get_users(db: Session, skip: int = 0, limit: int = 100) -> list[User]:
@@ -59,7 +60,7 @@ def update_user_profile(db: Session, user_id: int, updates: UserUpdateSchema) ->
     db_user = get_user(db, user_id)
     if db_user is None:
         return None
-    data = updates.model_dump(exclude_unset=True, by_alias=False)
+    data = updates.model_dump(exclude_unset=True, exclude_none=True, by_alias=False)
     for field, value in data.items():
         setattr(db_user, field, value)
     db.commit()
